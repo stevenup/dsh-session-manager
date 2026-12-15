@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session manager",
+    "description": "Adds a Session manager panel to the sidebar and a Delete session action to each sidebar session row menu. The panel lists stored conversations with search, archive/pin badges, and live state, and permanently deletes unloaded sessions. Deleting a session removes its stored log, workspace membership, pin/archive flags, and cached projections; it cannot be undone. Sessions loaded in the current app process are refused until DSH restarts."
+  }
+}
