@@ -1,10 +1,12 @@
 /**
  * Session inventory and permanent deletion over the running Host services.
  *
- * DSH's persistence seams intentionally expose no delete API, so deletion is
- * an explicit maintenance operation: remove the session-owned directory under
- * the JSONL persistence root, drop the projection-cache record, clear workspace
- * membership/pin/archive entries, and tell clients the row disappeared.
+ * DSH 0.4 added the official WorkspaceRegistry.deleteSession() path, which
+ * stops/releases live owners, delegates to SessionPersistence.delete via a
+ * reservation, includes subagent and side-conversation descendants, and
+ * clears registry references. Older 0.3 builds have no such API, so deletion
+ * falls back to removing the session-owned JSONL directory directly.
+ * In both paths the plugin clears the projection cache and notifies clients.
  */
 
 import { rm } from 'node:fs/promises'
@@ -34,6 +36,29 @@ function messageOf(error) {
 
 function failure(sessionId, code, message) {
   return { sessionId, ok: false, code, message }
+}
+
+/** Map WorkspaceRegistry.deleteSession() failures to stable plugin result codes. */
+function deletionFailure(sessionId, error) {
+  const name = error !== null && typeof error === 'object' ? error.name : undefined
+  const detail = messageOf(error)
+  switch (name) {
+    case 'WorkspaceUnknownSessionError':
+      return failure(sessionId, 'not-found', 'Session not found')
+    case 'WorkspaceSessionDeleteOriginError':
+      return failure(sessionId, 'subagent', 'Subagent sessions are deleted only with their creator session')
+    case 'WorkspaceSessionDeleteUnsupportedError':
+      return failure(sessionId, 'unsupported', 'The session persistence backend does not support deletion')
+    case 'WorkspaceSessionReleaseTimeoutError':
+    case 'SessionAlreadyOwnedError':
+      return failure(sessionId, 'busy', 'The session could not be released in time; try again when it is idle')
+    case 'WorkspaceActiveSessionError':
+      return failure(sessionId, 'active', 'Session still has running work; stop it first')
+    case 'WorkspaceSessionDeleteFailedError':
+      return failure(sessionId, 'storage', `Deleting the session failed: ${detail}`)
+    default:
+      return failure(sessionId, 'storage', `Could not delete the session: ${detail}`)
+  }
 }
 
 /**
@@ -88,6 +113,24 @@ export function createSessionOperations(ctx) {
       title: typeof values.title === 'string' && values.title.length > 0 ? values.title : null,
       updatedAt: Math.max(createdAt, lastPromptAt),
       createdAt,
+    }
+  }
+
+  async function clearProjectionCache(id, warnings) {
+    try {
+      const cache = ctx.sessionProjectionCache ?? lookup('sessionProjectionCache')
+      const table = cache?.table
+      if (table !== undefined && typeof table.delete === 'function') await table.delete(id)
+    } catch (error) {
+      warnings.push(`projection cache: ${messageOf(error)}`)
+    }
+  }
+
+  function notifyRemoved(id, warnings) {
+    try {
+      ctx.emit('api-session/removed', id)
+    } catch (error) {
+      warnings.push(`client notification: ${messageOf(error)}`)
     }
   }
 
@@ -161,6 +204,25 @@ export function createSessionOperations(ctx) {
       return failure(id, 'live', 'Session is loaded in the running app; restart DSH and try again')
     }
 
+    // DSH 0.4+: use the official deletion path, which includes hidden
+    // subagent/side descendants and releases the persistence write locks.
+    if (typeof ctx.workspaceRegistry.deleteSession === 'function') {
+      let deletedIds
+      try {
+        deletedIds = await ctx.workspaceRegistry.deleteSession(id)
+      } catch (error) {
+        return deletionFailure(id, error)
+      }
+      const ids = Array.isArray(deletedIds) && deletedIds.length > 0 ? deletedIds.map(String) : [id]
+      const warnings = []
+      for (const deletedId of ids) {
+        await clearProjectionCache(deletedId, warnings)
+        notifyRemoved(deletedId, warnings)
+      }
+      const result = { sessionId: id, ok: true, deletedSessionIds: ids }
+      return warnings.length > 0 ? { ...result, warnings } : result
+    }
+
     let activity = []
     try {
       if (typeof ctx.waterfall === 'function') {
@@ -208,13 +270,7 @@ export function createSessionOperations(ctx) {
     }
 
     const warnings = []
-    try {
-      const cache = ctx.sessionProjectionCache ?? lookup('sessionProjectionCache')
-      const table = cache?.table
-      if (table !== undefined && typeof table.delete === 'function') await table.delete(id)
-    } catch (error) {
-      warnings.push(`projection cache: ${messageOf(error)}`)
-    }
+    await clearProjectionCache(id, warnings)
     try {
       for (const workspace of ctx.workspaceRegistry.list()) {
         if (workspace.sessionIds.includes(id)) await workspace.detachSession(id)
@@ -228,11 +284,7 @@ export function createSessionOperations(ctx) {
     } catch (error) {
       warnings.push(`workspace membership: ${messageOf(error)}`)
     }
-    try {
-      ctx.emit('api-session/removed', id)
-    } catch (error) {
-      warnings.push(`client notification: ${messageOf(error)}`)
-    }
+    notifyRemoved(id, warnings)
     return warnings.length > 0
       ? { sessionId: id, ok: true, warnings }
       : { sessionId: id, ok: true }

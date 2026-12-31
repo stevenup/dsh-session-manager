@@ -17,13 +17,13 @@ You can also right-click any session row in the sidebar and choose **Delete sess
 
 ## Installation
 
-Requires DSH 0.3.0-rc.2 or a compatible newer version (`engines.dsh: ^0.3.0-rc.2`).
+Requires DSH 0.3.0-rc.2 or a compatible 0.4.x version (`engines.dsh: ^0.3.0-rc.2 || ^0.4.0-rc.2`).
 
 Clone this repository and add the folder as a local plugin from **Plugins → Add plugin**, or install it with `plugin_manager` using the directory as the target. The plugin has no runtime dependencies outside DSH.
 
 ## Behavior and limitations
 
-- Deletion is **permanent and cannot be undone**. It removes the session-owned directory under the JSONL persistence root (all stored log generations and the lock file), clears workspace membership plus pin/archive entries, removes the projection-cache record, and notifies connected clients so the row disappears.
+- Deletion is **permanent and cannot be undone**. On DSH 0.4+, it uses the official `workspaceRegistry.deleteSession()` path, which also removes the session's subagent and side-conversation descendants and releases its persistence locks. On DSH 0.3 it removes the session-owned JSONL directory directly. Both paths clear workspace membership, pin/archive entries, and the projection-cache record, then notify connected clients so the row disappears.
 - **Loaded or running sessions are refused.** DSH's session controller keeps opened sessions resident for the lifetime of the Host process, so a session that is loaded in the current app run cannot be deleted safely. Restart DSH, then delete it from the Session manager panel.
 - Sessions with active work or active schedule reminders are refused; stop that work first.
 - Only the JSONL session persistence backend is supported. This desktop profile uses JSONL.

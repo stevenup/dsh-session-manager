@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-session-manager",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Browse and permanently delete stored DSH sessions from a sidebar panel or the session menu.",
   "license": "MIT",
@@ -35,7 +35,7 @@
     "README.zh.md"
   ],
   "engines": {
-    "dsh": "^0.3.0-rc.2"
+    "dsh": "^0.3.0-rc.2 || ^0.4.0-rc.2"
   },
   "dsh": {
     "bundle": {

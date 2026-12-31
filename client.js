@@ -34,6 +34,8 @@ window.__ModuleLoader__.load({
       'errors.forbidden': '只有本机所有者可以管理会话。',
       'errors.activeCheck': '无法确认会话是否空闲，已取消删除。',
       'errors.storage': '读取或删除会话存储失败。',
+      'errors.subagent': '子代理会话只能随创建它的会话一起删除。',
+      'errors.busy': '会话暂时无法释放，可能仍在加载或被其他进程占用；请稍后重试或重启 DSH。',
       'errors.network': '无法连接到 DeepSeek Harness。',
       'errors.listFailed': '加载会话失败：{message}',
       'errors.badRequest': '请求无效。',
@@ -87,6 +89,8 @@ window.__ModuleLoader__.load({
       'errors.forbidden': 'Only the local owner can manage sessions.',
       'errors.activeCheck': 'Could not verify that the session is idle, so deletion was cancelled.',
       'errors.storage': 'Could not read or delete the session storage.',
+      'errors.subagent': 'Subagent sessions can only be deleted together with the session that created them.',
+      'errors.busy': 'The session could not be released yet; it may still be loading or owned by another process. Try again shortly or restart DSH.',
       'errors.network': 'Could not reach DeepSeek Harness.',
       'errors.listFailed': 'Could not load sessions: {message}',
       'errors.badRequest': 'The request was rejected as invalid.',
@@ -202,6 +206,8 @@ window.__ModuleLoader__.load({
         case 'forbidden': return t('errors.forbidden')
         case 'activity-check': return t('errors.activeCheck')
         case 'storage': return t('errors.storage')
+        case 'subagent': return t('errors.subagent')
+        case 'busy': return t('errors.busy')
         case 'network': return t('errors.network')
         case 'bad-request': return t('errors.badRequest')
         default: return t('errors.generic', { message: message || code || 'unknown' })

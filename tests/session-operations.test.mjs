@@ -239,3 +239,83 @@ test('deleteSessions encodes a session id the same way as the JSONL backend', as
   await assert.rejects(stat(directory))
   await rm(root, { recursive: true, force: true })
 })
+
+test('deleteSessions uses WorkspaceRegistry.deleteSession on DSH 0.4 and cleans descendants', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-sm-official-'))
+  const directory = await sessionDir(root, 's1')
+  const ctx = makeCtx(root, {
+    headers: [header('s1')],
+    workspaces: [{ id: 'w1', title: 'Work', sessionIds: ['s1'] }],
+    archived: ['s1'],
+    pinned: ['s1'],
+  })
+  const registryCalls = []
+  ctx.workspaceRegistry.deleteSession = async (id) => {
+    registryCalls.push(id)
+    await rm(directory, { recursive: true, force: true })
+    return ['s1', 'child-side']
+  }
+  const operations = createSessionOperations(ctx)
+  const result = await operations.deleteSessions(['s1'])
+  assert.equal(result.results[0].ok, true)
+  assert.deepEqual(result.results[0].deletedSessionIds, ['s1', 'child-side'])
+  assert.deepEqual(registryCalls, ['s1'])
+  assert.deepEqual(ctx.calls.detached, [])
+  assert.deepEqual(ctx.calls.unarchived, [])
+  assert.deepEqual(ctx.calls.unpinned, [])
+  assert.deepEqual(ctx.calls.cacheDeleted, ['s1', 'child-side'])
+  assert.deepEqual(ctx.calls.emitted, [
+    ['api-session/removed', 's1'],
+    ['api-session/removed', 'child-side'],
+  ])
+  await assert.rejects(stat(directory))
+  await rm(root, { recursive: true, force: true })
+})
+
+test('deleteSessions keeps the loaded-session guard ahead of WorkspaceRegistry.deleteSession', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-sm-official-live-'))
+  const directory = await sessionDir(root, 's1')
+  const ctx = makeCtx(root, {
+    headers: [header('s1')],
+    liveAgents: [['s1', { status: 'idle' }]],
+  })
+  let registryCalls = 0
+  ctx.workspaceRegistry.deleteSession = async () => {
+    registryCalls += 1
+    return ['s1']
+  }
+  const operations = createSessionOperations(ctx)
+  const result = await operations.deleteSessions(['s1'])
+  assert.equal(result.results[0].code, 'live')
+  assert.equal(registryCalls, 0)
+  await stat(directory)
+  await rm(root, { recursive: true, force: true })
+})
+
+test('deleteSessions maps WorkspaceRegistry.deleteSession errors to plugin result codes', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-sm-official-errors-'))
+  const cases = [
+    ['WorkspaceUnknownSessionError', 'not-found'],
+    ['WorkspaceSessionDeleteOriginError', 'subagent'],
+    ['WorkspaceSessionDeleteUnsupportedError', 'unsupported'],
+    ['WorkspaceSessionReleaseTimeoutError', 'busy'],
+    ['SessionAlreadyOwnedError', 'busy'],
+    ['WorkspaceActiveSessionError', 'active'],
+    ['WorkspaceSessionDeleteFailedError', 'storage'],
+    ['SomeUnexpectedError', 'storage'],
+  ]
+  for (const [name, expectedCode] of cases) {
+    const ctx = makeCtx(root, { headers: [header('s1')] })
+    ctx.workspaceRegistry.deleteSession = async () => {
+      const error = new Error(`${name} failure`)
+      error.name = name
+      throw error
+    }
+    const result = await createSessionOperations(ctx).deleteSessions(['s1'])
+    assert.equal(result.results[0].code, expectedCode, name)
+    assert.equal(result.results[0].ok, false, name)
+    assert.deepEqual(ctx.calls.cacheDeleted, [], name)
+    assert.deepEqual(ctx.calls.emitted, [], name)
+  }
+  await rm(root, { recursive: true, force: true })
+})
