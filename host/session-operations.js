@@ -2,10 +2,13 @@
  * Session inventory and permanent deletion over the running Host services.
  *
  * DSH 0.4 added the official WorkspaceRegistry.deleteSession() path, which
- * stops/releases live owners, delegates to SessionPersistence.delete via a
- * reservation, includes subagent and side-conversation descendants, and
- * clears registry references. Older 0.3 builds have no such API, so deletion
- * falls back to removing the session-owned JSONL directory directly.
+ * delegates to SessionPersistence.delete via a reservation, includes
+ * subagent and side-conversation descendants, and clears registry references.
+ * For an already-loaded Web session, the plugin first releases the live
+ * Agent's lifecycle (closing its write handle and detaching its session) and
+ * then lets the official path delete the stored history. Running sessions are
+ * refused. Older 0.3 builds have no official delete API, so deletion falls
+ * back to removing the session-owned JSONL directory directly.
  * In both paths the plugin clears the projection cache and notifies clients.
  */
 
@@ -36,6 +39,42 @@ function messageOf(error) {
 
 function failure(sessionId, code, message) {
   return { sessionId, ok: false, code, message }
+}
+
+/**
+ * Release one live idle Agent through its agent-loop lifecycle effect.
+ * DSH 0.4's Web session controller keeps agents resident without exposing an
+ * AgentHandle; the loop still registers a labeled teardown effect on the
+ * owning context. Calling that effect runs the loop's own teardown (stops the
+ * machine, closes the write handle, detaches the Agent and Session).
+ * @returns true when a lifecycle disposer was found and awaited.
+ */
+async function releaseLiveAgent(id, agent) {
+  if (agent === undefined || agent === null) return false
+  if (typeof agent.dispose === 'function') {
+    await agent.dispose()
+    return true
+  }
+  const labels = new Set([`agentLoop.scope(${id})`, `agentLoop.lifecycle(${id})`])
+  let fiber = agent.ctx?.fiber
+  while (fiber !== undefined && fiber !== null) {
+    const disposables = fiber._disposables
+    if (disposables !== undefined && disposables !== null) {
+      for (const candidate of disposables) {
+        if (typeof candidate !== 'function') continue
+        for (const key of Reflect.ownKeys(candidate)) {
+          if (typeof key !== 'symbol') continue
+          const meta = candidate[key]
+          if (meta !== null && typeof meta === 'object' && labels.has(meta.label)) {
+            await candidate()
+            return true
+          }
+        }
+      }
+    }
+    fiber = fiber.parent?.fiber
+  }
+  return false
 }
 
 /** Map WorkspaceRegistry.deleteSession() failures to stable plugin result codes. */
@@ -158,6 +197,7 @@ export function createSessionOperations(ctx) {
     }
     const archived = new Set((ctx.workspaceRegistry.archivedSessionIds ?? []).map(String))
     const pinned = new Set((ctx.workspaceRegistry.pinnedSessionIds ?? []).map(String))
+    const supportsLiveRelease = typeof ctx.workspaceRegistry.deleteSession === 'function'
 
     const items = []
     for (const record of records) {
@@ -167,6 +207,7 @@ export function createSessionOperations(ctx) {
       const agent = (ctx.agents ?? lookup('agents'))?.get?.(header.id)
       const liveSession = (ctx.sessions ?? lookup('sessions'))?.get?.(header.id)
       const live = Boolean(record.live || agent !== undefined || liveSession !== undefined)
+      const running = agent?.status === 'running'
       const { title, updatedAt, createdAt } = presentation(header, liveSession)
       const workspace = workspaceBySession.get(id)
       items.push({
@@ -179,10 +220,10 @@ export function createSessionOperations(ctx) {
         updatedAt,
         sizeBytes: sizeById.get(id) ?? null,
         live,
-        running: agent?.status === 'running',
+        running,
         archived: archived.has(id),
         pinned: pinned.has(id),
-        canDelete: !live,
+        canDelete: !running && (!live || supportsLiveRelease),
       })
     }
     items.sort((left, right) => right.updatedAt - left.updatedAt || left.sessionId.localeCompare(right.sessionId))
@@ -200,13 +241,29 @@ export function createSessionOperations(ctx) {
 
     const agents = ctx.agents ?? lookup('agents')
     const sessions = ctx.sessions ?? lookup('sessions')
-    if (agents?.get?.(id) !== undefined || sessions?.get?.(id) !== undefined) {
-      return failure(id, 'live', 'Session is loaded in the running app; restart DSH and try again')
+    const agent = agents?.get?.(id)
+    const liveSession = sessions?.get?.(id)
+    if (agent?.status === 'running') {
+      return failure(id, 'running', 'Session is running; stop its current turn before deleting')
     }
 
     // DSH 0.4+: use the official deletion path, which includes hidden
     // subagent/side descendants and releases the persistence write locks.
     if (typeof ctx.workspaceRegistry.deleteSession === 'function') {
+      if (agent !== undefined || liveSession !== undefined) {
+        const origin = agent?.session?.header?.origin
+        if (origin === undefined || origin === 'rewind') {
+          let released = false
+          try {
+            released = await releaseLiveAgent(id, agent)
+          } catch (error) {
+            return failure(id, 'busy', `Could not release the session: ${messageOf(error)}`)
+          }
+          if (released && (agents?.get?.(id) !== undefined || sessions?.get?.(id) !== undefined)) {
+            return failure(id, 'busy', 'Session is still loaded after release; try again')
+          }
+        }
+      }
       let deletedIds
       try {
         deletedIds = await ctx.workspaceRegistry.deleteSession(id)
@@ -221,6 +278,10 @@ export function createSessionOperations(ctx) {
       }
       const result = { sessionId: id, ok: true, deletedSessionIds: ids }
       return warnings.length > 0 ? { ...result, warnings } : result
+    }
+
+    if (agent !== undefined || liveSession !== undefined) {
+      return failure(id, 'live', 'Session is loaded in the running app; restart DSH and try again')
     }
 
     let activity = []

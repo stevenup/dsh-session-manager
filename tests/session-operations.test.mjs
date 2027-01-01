@@ -272,12 +272,51 @@ test('deleteSessions uses WorkspaceRegistry.deleteSession on DSH 0.4 and cleans 
   await rm(root, { recursive: true, force: true })
 })
 
-test('deleteSessions keeps the loaded-session guard ahead of WorkspaceRegistry.deleteSession', async () => {
+test('deleteSessions releases an idle loaded session before official deletion', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-sm-official-live-'))
+  const directory = await sessionDir(root, 's1')
+  const ctx = makeCtx(root, { headers: [header('s1')] })
+  let released = false
+  const order = []
+  const metaKey = Symbol('effect')
+  const wrapper = () => {
+    released = true
+    order.push('release')
+  }
+  wrapper[metaKey] = { label: 'agentLoop.scope(s1)', children: [] }
+  const fiber = { _disposables: [wrapper], parent: undefined }
+  const agent = {
+    id: 's1',
+    status: 'idle',
+    session: { header: header('s1') },
+    ctx: { fiber },
+  }
+  const liveSession = { id: 's1', header: header('s1') }
+  ctx.agents = { get: id => (!released && id === 's1' ? agent : undefined) }
+  ctx.sessions = { get: id => (!released && id === 's1' ? liveSession : undefined) }
+  ctx.workspaceRegistry.deleteSession = async () => {
+    order.push('delete')
+    assert.equal(released, true)
+    await rm(directory, { recursive: true, force: true })
+    return ['s1']
+  }
+  const operations = createSessionOperations(ctx)
+  const result = await operations.deleteSessions(['s1'])
+  assert.equal(result.results[0].ok, true)
+  assert.deepEqual(order, ['release', 'delete'])
+  assert.deepEqual(ctx.calls.cacheDeleted, ['s1'])
+  assert.deepEqual(ctx.calls.emitted, [['api-session/removed', 's1']])
+  await assert.rejects(stat(directory))
+  await rm(root, { recursive: true, force: true })
+})
+
+test('deleteSessions refuses a running session before release or official deletion', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-sm-official-running-'))
   const directory = await sessionDir(root, 's1')
   const ctx = makeCtx(root, {
     headers: [header('s1')],
-    liveAgents: [['s1', { status: 'idle' }]],
+    liveAgents: [['s1', { id: 's1', status: 'running' }]],
+    liveSessions: [['s1', { id: 's1' }]],
   })
   let registryCalls = 0
   ctx.workspaceRegistry.deleteSession = async () => {
@@ -286,8 +325,32 @@ test('deleteSessions keeps the loaded-session guard ahead of WorkspaceRegistry.d
   }
   const operations = createSessionOperations(ctx)
   const result = await operations.deleteSessions(['s1'])
-  assert.equal(result.results[0].code, 'live')
+  assert.equal(result.results[0].code, 'running')
   assert.equal(registryCalls, 0)
+  assert.deepEqual(ctx.calls.cacheDeleted, [])
+  assert.deepEqual(ctx.calls.emitted, [])
+  await stat(directory)
+  await rm(root, { recursive: true, force: true })
+})
+
+test('deleteSessions still attempts official deletion when no lifecycle disposer is exposed', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-sm-official-nodisposer-'))
+  const directory = await sessionDir(root, 's1')
+  const ctx = makeCtx(root, {
+    headers: [header('s1')],
+    liveAgents: [['s1', { id: 's1', status: 'idle' }]],
+    liveSessions: [['s1', { id: 's1' }]],
+  })
+  let registryCalls = 0
+  ctx.workspaceRegistry.deleteSession = async () => {
+    registryCalls += 1
+    const error = new Error('still owned')
+    error.name = 'SessionAlreadyOwnedError'
+    throw error
+  }
+  const result = await createSessionOperations(ctx).deleteSessions(['s1'])
+  assert.equal(result.results[0].code, 'busy')
+  assert.equal(registryCalls, 1)
   await stat(directory)
   await rm(root, { recursive: true, force: true })
 })

@@ -24,7 +24,7 @@ Clone this repository and add the folder as a local plugin from **Plugins → Ad
 ## Behavior and limitations
 
 - Deletion is **permanent and cannot be undone**. On DSH 0.4+, it uses the official `workspaceRegistry.deleteSession()` path, which also removes the session's subagent and side-conversation descendants and releases its persistence locks. On DSH 0.3 it removes the session-owned JSONL directory directly. Both paths clear workspace membership, pin/archive entries, and the projection-cache record, then notify connected clients so the row disappears.
-- **Loaded or running sessions are refused.** DSH's session controller keeps opened sessions resident for the lifetime of the Host process, so a session that is loaded in the current app run cannot be deleted safely. Restart DSH, then delete it from the Session manager panel.
+- **Running sessions are refused.** A session whose Agent is currently running a turn cannot be deleted; stop its current turn first. Loaded idle sessions are supported on DSH 0.4: the plugin releases the live Agent (closing its write handle and detaching its Session) before invoking the official `workspaceRegistry.deleteSession()` deletion path. On DSH 0.3 a loaded session still requires a DSH restart before deletion.
 - Sessions with active work or active schedule reminders are refused; stop that work first.
 - Only the JSONL session persistence backend is supported. This desktop profile uses JSONL.
 - Subagent and side-conversation sessions are hidden from the list, matching the sidebar.

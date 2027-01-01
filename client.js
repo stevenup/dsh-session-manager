@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
       'menu.delete': '删除会话…',
       'confirm.titleOne': '删除这个会话？',
       'confirm.titleMany': '删除 {n} 个会话？',
-      'confirm.desc': '将永久删除已保存的对话记录及其工作区归属，且无法恢复。',
+      'confirm.desc': '将永久删除已保存的对话记录及其工作区归属，且无法恢复。已加载的空闲会话会先被释放，再执行删除。',
       'confirm.close': '关闭',
       'confirm.cancel': '取消',
       'confirm.delete': '删除',
@@ -36,6 +36,7 @@ window.__ModuleLoader__.load({
       'errors.storage': '读取或删除会话存储失败。',
       'errors.subagent': '子代理会话只能随创建它的会话一起删除。',
       'errors.busy': '会话暂时无法释放，可能仍在加载或被其他进程占用；请稍后重试或重启 DSH。',
+      'errors.running': '该会话正在运行中，请先停止当前回合后再删除。',
       'errors.network': '无法连接到 DeepSeek Harness。',
       'errors.listFailed': '加载会话失败：{message}',
       'errors.badRequest': '请求无效。',
@@ -62,7 +63,7 @@ window.__ModuleLoader__.load({
       'manager.runningBadge': '进行中',
       'manager.archivedBadge': '已归档',
       'manager.pinnedBadge': '已置顶',
-      'manager.liveHint': '在应用中加载时无法删除，请先重启 DSH。',
+      'manager.liveHint': '会话正在运行中，请先停止当前回合再删除。',
     }
 
     const en = {
@@ -70,7 +71,7 @@ window.__ModuleLoader__.load({
       'menu.delete': 'Delete session…',
       'confirm.titleOne': 'Delete this session?',
       'confirm.titleMany': 'Delete {n} sessions?',
-      'confirm.desc': 'This permanently removes the stored conversation log and its workspace entry. It cannot be undone.',
+      'confirm.desc': 'This permanently removes the stored conversation log and its workspace entry. It cannot be undone. Loaded idle sessions are released before deletion.',
       'confirm.close': 'Close',
       'confirm.cancel': 'Cancel',
       'confirm.delete': 'Delete',
@@ -91,6 +92,7 @@ window.__ModuleLoader__.load({
       'errors.storage': 'Could not read or delete the session storage.',
       'errors.subagent': 'Subagent sessions can only be deleted together with the session that created them.',
       'errors.busy': 'The session could not be released yet; it may still be loading or owned by another process. Try again shortly or restart DSH.',
+      'errors.running': 'This session is running. Stop its current turn before deleting.',
       'errors.network': 'Could not reach DeepSeek Harness.',
       'errors.listFailed': 'Could not load sessions: {message}',
       'errors.badRequest': 'The request was rejected as invalid.',
@@ -117,7 +119,7 @@ window.__ModuleLoader__.load({
       'manager.runningBadge': 'Running',
       'manager.archivedBadge': 'Archived',
       'manager.pinnedBadge': 'Pinned',
-      'manager.liveHint': 'Cannot delete while loaded in the app; restart DSH first.',
+      'manager.liveHint': 'This session is running. Stop its current turn before deleting.',
     }
 
     const STYLE = `
@@ -208,6 +210,7 @@ window.__ModuleLoader__.load({
         case 'storage': return t('errors.storage')
         case 'subagent': return t('errors.subagent')
         case 'busy': return t('errors.busy')
+        case 'running': return t('errors.running')
         case 'network': return t('errors.network')
         case 'bad-request': return t('errors.badRequest')
         default: return t('errors.generic', { message: message || code || 'unknown' })
@@ -517,7 +520,7 @@ window.__ModuleLoader__.load({
     function SessionRow({ session, t, selected, onToggle, onDelete }) {
       const hintId = useId()
       const title = session.title || t('manager.untitled')
-      const canDelete = session.canDelete === true && session.live !== true
+      const canDelete = session.canDelete === true
       const location = session.workspaceTitle || session.cwd || t('manager.ungrouped')
       const when = formatWhen(session.updatedAt)
       return h('div', { className: 'dsh-sm-row', role: 'listitem' },
@@ -577,7 +580,7 @@ window.__ModuleLoader__.load({
             const next = new Set()
             for (const id of previous) {
               const found = sessions.find(session => session.sessionId === id)
-              if (found && found.canDelete === true && found.live !== true) next.add(id)
+              if (found && found.canDelete === true) next.add(id)
             }
             return next
           })
@@ -615,7 +618,7 @@ window.__ModuleLoader__.load({
         })
       }, [state.sessions, query])
 
-      const deletable = filtered.filter(session => session.canDelete === true && session.live !== true)
+      const deletable = filtered.filter(session => session.canDelete === true)
       const allSelected = deletable.length > 0 && deletable.every(session => selected.has(session.sessionId))
       const someSelected = deletable.some(session => selected.has(session.sessionId))
 
@@ -646,7 +649,7 @@ window.__ModuleLoader__.load({
 
       const deleteSelected = () => {
         const chosen = state.sessions.filter(session => selected.has(session.sessionId)
-          && session.canDelete === true && session.live !== true)
+          && session.canDelete === true)
         if (chosen.length === 0) return
         dialog.open(chosen.map(session => ({
           sessionId: session.sessionId,
